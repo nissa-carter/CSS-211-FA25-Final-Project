@@ -1,0 +1,435 @@
+---
+title: "final_project"
+format: html
+editor: visual
+---
+
+## **Is Research in Social Psychology Politically Biased?: A Replication and Additional Analysis of Eitan et al. (2018)**
+
+Political influence is inevitable in all industries across the globe, but to what extent do these influences research? More specifically, to what extent does politics influence the research direction of social psychologists? This is the question that Eitan et al. aimed to answer with their original data set for their 2018 publication. I aim to recreate and add onto their analysis to confirm ability to replicate and test new hypotheses.
+
+## Data Wrangling
+
+I began with changing all column names in the source CSV files into R suitable names (no first letter capitalization, no spaces, etc.). Next, I load in the data sets and required libraries.
+
+```{r}
+# My choice of libraries
+library(tidyverse)
+library(ggplot2)
+library(lme4)
+
+# Required libraries for replication
+library(lmerTest)
+library(MuMIn)
+library(effects)
+library(gridExtra)
+library(psych)
+library(stringr)
+library(aod)
+library(censReg)
+
+# Loading in data from first dataset (split into two for saving purposes)
+participant_dems_rating_df <- read.csv("C:/Users/cooln/OneDrive/Desktop/R scripts and projects/POLISCI 279/Final project/Participants_csv_study 1.csv")
+political_relevance_rating_df <- read.csv("C:/Users/cooln/OneDrive/Desktop/R scripts and projects/POLISCI 279/Final project/Participants_csv_study 1_percent_political.csv")
+
+# Loading in data from second dataset
+bias_abstract_rating_df <- read.csv("C:/Users/cooln/OneDrive/Desktop/R scripts and projects/POLISCI 279/Final project/bias rating results-Analysis.csv") 
+
+# Loading in data from fourth dataset
+abstract_gatekeeper_df <- read.csv("C:/Users/cooln/OneDrive/Desktop/R scripts and projects/POLISCI 279/Final project/gatekeeper_all_abstracts.csv")
+```
+
+The next step in the replication process is to manipulate the data into the same condition used to do analysis in the source paper.
+
+```{r}
+## Abstract rating analysis wrangling ##
+bias_abstract_rating_df$target <- factor(bias_abstract_rating_df$target, labels = c("con", "lib"))
+
+# selecting out non_native speakers who learned English after 10
+# selecting people who say they didn't read carefully
+bias_abstract_rating_df$english_age <- as.numeric(bias_abstract_rating_df$english_age)
+bias_abstract_rating_df <- bias_abstract_rating_df %>%
+  subset(subset = (native_english == "Yes" | english_age < 10) & (read_carefully == "Yes"))
+
+# Converting missing -1 values into NA
+bias_abstract_rating_df$eval[bias_abstract_rating_df$eval == -1] <- NA 
+bias_abstract_rating_df$explain[bias_abstract_rating_df$explain == -1] <- NA 
+
+# Recoding political variables
+bias_abstract_rating_df$political_classification[bias_abstract_rating_df$political_classification > 7] <- NA
+bias_abstract_rating_df$social_issues[bias_abstract_rating_df$social_issues > 7] <- NA
+bias_abstract_rating_df$economic_issues[bias_abstract_rating_df$economic_issues > 7] <- NA
+bias_abstract_rating_df$political_party[bias_abstract_rating_df$political_party > 6] <- NA
+bias_abstract_rating_df$rater_politics <- rowMeans(
+  cbind(bias_abstract_rating_df$political_classification,
+        bias_abstract_rating_df$social_issues,
+        bias_abstract_rating_df$economic_issues,
+        na.rm = TRUE))
+
+bias_abstract_rating_df$rater_politics[is.na(bias_abstract_rating_df$political_classification)] <- NA
+
+# Creating different relevance-rating cutoff variables
+pol_rel90 <- subset(political_relevance_rating_df, percent_yes >= 0.9)
+pol_rel80 <- subset(political_relevance_rating_df, percent_yes >= 0.8)
+pol_rel70 <- subset(political_relevance_rating_df, percent_yes >= 0.7)
+
+# Merging bias_ratings with political relevance per abstract
+bias_rel_abstract_df <- right_join(political_relevance_rating_df, bias_abstract_rating_df, by = join_by(abstract_id))
+
+# Restricting more stringent rating cutoffs
+bias_rel_abstract_df <- bias_rel_abstract_df[bias_rel_abstract_df$abstract_id %in% pol_rel70$abstract_id, ]
+```
+
+Before starting analysis, additional ID variables were created to calculate the average ratings for each abstract on each of the four variables. Then, the differences in evaluative and explanatory ratings are created by subtracting liberal ratings from conservative ratings. Finally, the data sets are merged for final analysis.
+
+```{r}
+## Gatekeeper analysis wrangling ##
+bra_df_united <- bias_rel_abstract_df %>%
+  unite("abID_ideology", abstract_id, target, remove = FALSE)
+
+# Create average ratings: Explanatory difference
+ex_avg <- aggregate(explain ~ abID_ideology, data = bra_df_united, mean, na.action = na.omit)
+
+ex_avg$target <- str_sub(ex_avg$abID_ideology, -3, -1)
+ex_avg$abstract_id = ex_avg$abID_ideology %>%
+  substr(1, nchar(ex_avg$abID_ideology)-4)
+ex_avg <- ex_avg %>%
+  select(explain, abstract_id, target)
+
+ex_avg_wide <- reshape(ex_avg, idvar = "abstract_id", timevar = "target", direction = "wide")
+
+# Create average ratings: Evaluatory difference
+ev_avg <- aggregate(eval ~ abID_ideology, data = bra_df_united, mean, na.action = na.omit)
+
+ev_avg$target <- str_sub(ev_avg$abID_ideology, -3, -1)
+ev_avg$abstract_id = ev_avg$abID_ideology %>%
+  substr(1, nchar(ev_avg$abID_ideology)-4)
+ev_avg <- ev_avg %>%
+  select(eval, abstract_id, target)
+
+ev_avg_wide <- reshape(ev_avg, idvar = "abstract_id", timevar = "target", direction = "wide")
+
+# Creating differences in ev and ex ratings
+avg_ratings <- inner_join(ex_avg_wide, ev_avg_wide, join_by(abstract_id))
+
+avg_ratings$diff_ev <- avg_ratings$eval.con - avg_ratings$eval.lib
+avg_ratings$diff_ex <- avg_ratings$explain.con - avg_ratings$explain.lib
+
+# Merging to create final analysis data set (for fourth data set)
+avg_ratings$abstract_id <- as.numeric(avg_ratings$abstract_id)
+gatekeeper_full_df <- inner_join(abstract_gatekeeper_df, avg_ratings, 
+                                 join_by(abstract_id))
+
+# Removing abstracts without publication data
+gatekeeper_full_df$published[gatekeeper_full_df$published == ""] <-  NA
+gatekeeper_full_df <- subset(gatekeeper_full_df, !is.na(published))
+```
+
+A few small differences were made between here and the source code. Here, I had to change the substring lengths to be applicable to my values and make sense, since the original breaks to subset the values were off. Additionally, I used tidyverse syntax and methods where possible for ease of understanding as I understand tidyverse more than anything in R. Finally, I changed the names of variables and columns to better reflect the data they hold.
+
+## Descriptive Statistics & Exploration of Data
+
+This section is of my own original exploration of the data as to better understand its construction and the variables being worked with. The two data sets I will be exploring are `gatekeeper_full_df` and `bias_rel_abstract_df`.
+
+```{r}
+## bias_rel_abstract_df exploration ##
+# Variables of importance: abstract_id, participant_id, ethnicity, explain, eval, target, rater_politics
+nrow(bias_rel_abstract_df)
+ncol(bias_rel_abstract_df)
+
+sum(is.na(bias_rel_abstract_df)) # Due to not every participant rating every abstract 
+
+# Central tendency of key variables
+eth_freq <- bias_rel_abstract_df %>%
+  group_by(ethnicity) %>%
+  summarise(n = n())
+eth_freq %>%
+  ggplot(aes(x = ethnicity, y = n, fill = ethnicity)) + 
+  geom_col() +
+  theme_bw()
+
+ex_freq <- bias_rel_abstract_df %>%
+  group_by(explain) %>%
+  summarise(n = n())
+ex_freq %>%
+  ggplot(aes(x = explain, y = n)) + 
+  geom_col() +
+  theme_bw()
+
+ev_freq <- bias_rel_abstract_df %>%
+  group_by(eval) %>%
+  summarise(n = n())
+ev_freq %>%
+  ggplot(aes(x = eval, y = n)) + 
+  geom_col() +
+  theme_bw()
+
+ratpol_freq <- bias_rel_abstract_df %>%
+  group_by(rater_politics) %>%
+  summarise(n = n())
+ratpol_freq %>%
+  ggplot(aes(x = rater_politics, y = n, fill = rater_politics)) +
+  geom_col() +
+  theme_bw()
+
+# Averages and medians
+explain_avg <- mean(bias_rel_abstract_df$explain, na.rm = TRUE)
+eval_avg <- mean(bias_rel_abstract_df$eval, na.rm = TRUE)
+rater_politics_avg <- mean(bias_rel_abstract_df$rater_politics, na.rm = TRUE)
+
+explain_med <- median(bias_rel_abstract_df$explain, na.rm = TRUE)
+eval_med <- median(bias_rel_abstract_df$eval, na.rm = TRUE)
+rater_politics_med <- median(bias_rel_abstract_df$rater_politics, na.rm = TRUE)
+```
+
+```{r}
+## gatekeeper_full_df exploration ##
+# Variables of importance: abstract_id, diff_ev, diff_ex, x1_year_impact_factor, year
+nrow(gatekeeper_full_df)
+ncol(gatekeeper_full_df)
+
+sum(is.na(gatekeeper_full_df))
+
+# Central tendency of key variables
+avg_diff_ev <- mean(gatekeeper_full_df$diff_ev, na.rm = TRUE)
+avg_diff_ex <- mean(gatekeeper_full_df$diff_ex, na.rm = TRUE)
+avg_if <- mean(gatekeeper_full_df$x1_year_impact_factor, na.rm = TRUE)
+
+med_dev <- median(gatekeeper_full_df$diff_ev, na.rm = TRUE)
+med_dex <- median(gatekeeper_full_df$diff_ex, na.rm = TRUE)
+med_if <- mean(gatekeeper_full_df$x1_year_impact_factor, na.rm = TRUE)
+```
+
+## Abstract Ratings Analysis
+
+This is the first step in the analysis from the original paper. The following hypotheses were tested:
+
+**H1:** *Are conservatives evaluated more negatively?*
+
+```{r}
+h1_model <- lmer(eval ~ target + 
+                   (1|participant_id) + 
+                   (1|abstract_id),
+                 data = bias_rel_abstract_df)
+summary(h1_model)
+
+```
+
+**H2:** *Are conservatives explained more?*
+
+```{r}
+h2_model <- lmer(explain ~ target +
+                   (1|participant_id) +
+                   (1|abstract_id),
+                 data = bias_rel_abstract_df)
+summary(h2_model)
+
+# Visualization Fig. 1
+bias_rel_abstract_df %>%
+  group_by(abstract_id, target) %>%
+  summarise(avg_explain = mean(explain))
+
+fig1_df <- aggregate(eval ~ abstract_id, data = bias_rel_abstract_df, FUN = mean)
+fig1_df2 <- aggregate(explain ~ abstract_id, data = bias_rel_abstract_df, FUN = mean)
+combined <- inner_join(bias_rel_abstract_df, fig1_df, join_by(abstract_id))
+combined <- inner_join(combined, fig1_df2, join_by(abstract_id))
+
+# Eval averages
+eval_plot <- combined%>%
+  ggplot(aes(x = target, y = eval.y, fill = target)) + 
+  geom_jitter(aes(color = target), alpha = 0.4) +
+  geom_boxplot(outlier.shape = NA ,color = "black") +
+  scale_x_discrete(labels = c("Conservatives", "Liberals")) +
+  scale_y_continuous(limits = c(1,7), expand = c(0,0)) +
+  ylab("Evaluatory Rating") +
+  theme_bw()
+
+# Explain averages
+explain_plot <- combined%>%
+  ggplot(aes(x = target, y = explain.y, fill = target)) + 
+  geom_jitter(aes(color = target), alpha = 0.4) +
+  geom_boxplot(outlier.shape = NA ,color = "black") +
+  scale_x_discrete(labels = c("Conservatives", "Liberals")) +
+  scale_y_continuous(limits = c(1,7), expand = c(0,0)) +
+  ylab("Explanatory Rating") +
+  theme_bw()
+
+grid.arrange(eval_plot, explain_plot, nrow = 1)
+```
+
+**H3:** *Does rater politics affect perceptions of explanatory/evaluative bias?*
+
+```{r}
+h3_model_ev <- lmer(eval ~ target + 
+                   social_issues +
+                   target*social_issues +
+                   (1|participant_id) +
+                   (1|abstract_id),
+                 data = bias_rel_abstract_df)
+h3_model_ex <- lmer(explain ~ target + 
+                   social_issues +
+                   target*social_issues +
+                   (1|participant_id) +
+                   (1|abstract_id),
+                 data = bias_rel_abstract_df)
+summary(h3_model_ev)
+summary(h3_model_ex)
+
+# Breaking down interactions by political association for model 3
+h3_model_evC <- lmer(eval ~ social_issues +
+                       (1|participant_id) +
+                       (1|abstract_id),
+                     data = subset(bias_rel_abstract_df, target == "con"))
+h3_model_evL <- lmer(eval ~ social_issues +
+                       (1|participant_id) +
+                       (1|abstract_id),
+                     data = subset(bias_rel_abstract_df, target == "lib"))
+h3_model_exC <- lmer(explain ~ social_issues +
+                       (1|participant_id) +
+                       (1|abstract_id),
+                     data = subset(bias_rel_abstract_df, target == "con"))
+h3_model_exL <- lmer(explain ~ social_issues +
+                       (1|participant_id) +
+                       (1|abstract_id),
+                     data = subset(bias_rel_abstract_df, target == "lib"))
+
+summary(h3_model_evC)
+summary(h3_model_evL)
+summary(h3_model_exC)
+summary(h3_model_exL)
+```
+
+**H4:** *Are evaluative and explanatory bias correlated at the abstract level?*
+
+```{r}
+ex_agg <- aggregate(explain ~ abstract_id + target,
+                    data = bias_rel_abstract_df,
+                    mean,
+                    na.rm = TRUE)
+ev_agg <- aggregate(eval ~ abstract_id + target,
+                    data = bias_rel_abstract_df,
+                    mean,
+                    na.rm = TRUE)
+political_agg <- inner_join(ev_agg, ex_agg, join_by(abstract_id, target))
+
+corr_ev_ex_con <- cor.test(political_agg$eval[political_agg$target == "con"], political_agg$explain[political_agg$target == "con"])
+corr_ev_ex_lib <- cor.test(political_agg$eval[political_agg$target == "lib"], political_agg$explain[political_agg$target == "lib"])
+
+corr_ev_ex_con
+corr_ev_ex_lib
+
+
+# Visualization of correlations (original)
+corr_plot <- political_agg %>%
+  ggplot(aes(x = eval, y = explain, color = target)) +
+  geom_point() + 
+  geom_smooth(method = "lm") +
+  theme_bw()
+corr_plot
+
+## Bonus investigation" Does a linear relationship exist between evaluative and explanatory bias? Do evaluative ratings explain explanatory ratings?##
+
+lm_con <- lm(explain ~ eval, data=subset(political_agg, target == "con"))
+summary(lm_con)
+
+lm_lib <- lm(explain ~ eval, data=subset(political_agg, target == "lib"))
+summary(lm_lib)
+```
+
+A bonus exploration I wanted to understand is:
+
+**H5:** *Do non-White people evaluate conservatives the same as White people?*
+
+```{r}
+h5_df <- bias_rel_abstract_df %>%
+  mutate(ethnicity_num = case_when(ethnicity == "White" ~ 0,
+                                   ethnicity != "White" ~ 1))
+h5_df_nw <- h5_df %>%
+  filter(ethnicity_num == 1)
+h5_df_w <- h5_df %>%
+  filter(ethnicity_num == 0)
+
+h5_model_nw <- lmer(eval ~ target + 
+                   (1|participant_id) + 
+                   (1|abstract_id),
+                 data = h5_df_nw)
+summary(h5_model_nw)
+
+h5_model_w <- lmer(eval ~ target + 
+                   (1|participant_id) + 
+                   (1|abstract_id),
+                 data = h5_df_w)
+summary(h5_model_w)
+```
+
+**H6:** *Do non-White people explain Conservatism the same as White people?*
+
+```{r}
+h6_df_nw <- h5_df_nw
+h6_df_w <- h5_df_w
+
+h6_model_nw <- lmer(explain ~ target +
+                   (1|participant_id) + 
+                   (1|abstract_id),
+                 data = h6_df_nw)
+summary(h6_model_nw)
+
+h6_model_w <- lmer(explain ~ target +
+                   (1|participant_id) + 
+                   (1|abstract_id),
+                 data = h6_df_w)
+summary(h6_model_w)
+```
+
+## Gatekeeper Analysis
+
+This is the last step of analysis in the original paper. The following hypothesis was tested:
+
+**H1:** *Are conference abstracts that evaluate conservatives more negatively and use more explanation of conservatism more likely to get published?*
+
+```{r}
+gatekeeper_full_df <- gatekeeper_full_df %>%
+  mutate(dummy_pub = case_when(published == "Yes" ~ 1,
+                               published == "No" ~ 0))
+
+gH1_ev_mod <- lm(dummy_pub ~ diff_ev + factor(year), data = gatekeeper_full_df)
+summary(gH1_ev_mod)
+
+gH1_ex_mod <- lm(dummy_pub ~ diff_ex + factor(year), data = gatekeeper_full_df)
+summary(gH1_ex_mod)
+```
+
+**H2:** *Do evaluative or explanatory differences in conference abstracts predict eventual publication in a more prestigious journal (higher impact score?)*
+
+```{r}
+gH2_ev_mod <- lm(x1_year_impact_factor ~ diff_ev + factor(year), data = gatekeeper_full_df)
+summary(gH2_ev_mod)
+
+gH2_ex_mod <- lm(x1_year_impact_factor ~ diff_ex + factor(year), data = gatekeeper_full_df)
+summary(gH2_ex_mod)
+```
+
+A bonus exploration I did was:
+
+**H3:** *Are published abstracts with higher impact scores evaluated more as conservative and explained more as conservative?*
+
+```{r}
+gatekeeper_if_df <- gatekeeper_full_df %>%
+  filter(!is.na(x1_year_impact_factor))
+
+gatekeeper_if_df <- left_join(gatekeeper_if_df, 
+                              bias_rel_abstract_df,
+                              join_by(abstract_id))
+
+gH3_mod <- lmer(eval ~ target * x1_year_impact_factor +
+                  (1|participant_id) +
+                  (1|abstract_id),
+                data = gatekeeper_if_df)
+summary(gH3_mod)
+
+gH3_ex_mod <- lmer(explain ~ target * x1_year_impact_factor +
+                     (1|participant_id) + 
+                     (1|abstract_id),
+                   data = gatekeeper_if_df)
+summary(gH3_ex_mod)
+```
